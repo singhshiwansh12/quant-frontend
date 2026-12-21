@@ -177,10 +177,28 @@ function AuthScreen({ onAuth }) {
   );
 }
 
-// ── PRICE CHART ───────────────────────────────────────────────────────────────
+// ── PRICE CHART (TradingView-style Candlestick + Line + SMA + Crosshair) ──────
+function buildCandles(history, targetBars = 36) {
+  if (!history || history.length === 0) return [];
+  const step = Math.max(1, Math.ceil(history.length / targetBars));
+  const candles = [];
+  for (let i = 0; i < history.length; i += step) {
+    const slice = history.slice(i, i + step);
+    const open  = slice[0].price;
+    const close = slice[slice.length - 1].price;
+    const high  = Math.max(...slice.map(x => x.price));
+    const low   = Math.min(...slice.map(x => x.price));
+    const vol   = slice.reduce((s, x) => s + (+x.qty || 1), 0);
+    candles.push({ open, high, low, close, vol, ts: slice[slice.length - 1].ts });
+  }
+  return candles;
+}
+
 function PriceChart({ history }) {
   const wrapRef = useRef(null);
-  const [dim, setDim] = useState({ w:600, h:220 });
+  const [dim, setDim]     = useState({ w:600, h:220 });
+  const [mode, setMode]   = useState("candle"); // "candle" | "line"
+  const [hoverIdx, setHoverIdx] = useState(null);
 
   useEffect(() => {
     if (!wrapRef.current) return;
@@ -191,105 +209,208 @@ function PriceChart({ history }) {
     return () => obs.disconnect();
   }, []);
 
-  const data = history.slice(-80);
-  const { w, h } = dim;
-  const PAD = { top:18, right:62, bottom:36, left:6 };
-  const VOL_H = 28;
-  const chartW = w - PAD.left - PAD.right;
-  const chartH = h - PAD.top - PAD.bottom - VOL_H - 4;
+  const rawData = history.slice(-160);
+  const candles = buildCandles(rawData, 36);
+  const lineData = rawData.slice(-80);
+  const items = mode === "candle" ? candles : lineData;
 
-  if (data.length < 2) return (
+  const { w, h } = dim;
+  const PAD = { top:28, right:68, bottom:24, left:8 };
+  const VOL_H = 34;
+  const chartW = Math.max(100, w - PAD.left - PAD.right);
+  const chartH = Math.max(80, h - PAD.top - PAD.bottom - VOL_H - 6);
+
+  if (rawData.length < 2) return (
     <div ref={wrapRef} style={{width:'100%',height:'100%',display:'flex',alignItems:'center',justifyContent:'center',color:'var(--text3)',fontSize:11}}>
       Awaiting market data...
     </div>
   );
 
-  const prices = data.map(d => d.price);
-  const minP = Math.min(...prices) * 0.9985;
-  const maxP = Math.max(...prices) * 1.0015;
-  const rng  = maxP - minP || 1;
-  const px   = i => PAD.left + (i / (data.length - 1)) * chartW;
-  const py   = p => PAD.top + chartH - ((p - minP) / rng) * chartH;
+  const highs  = mode === "candle" ? candles.map(c => c.high)  : lineData.map(d => d.price);
+  const lows   = mode === "candle" ? candles.map(c => c.low)   : lineData.map(d => d.price);
+  const closes = mode === "candle" ? candles.map(c => c.close) : lineData.map(d => d.price);
+  const vols   = mode === "candle" ? candles.map(c => c.vol)   : lineData.map(d => +d.qty || 1);
 
-  const linePts  = data.map((d, i) => `${px(i)},${py(d.price)}`).join(' ');
-  const areaPts  = `${px(0)},${PAD.top+chartH} ${linePts} ${px(data.length-1)},${PAD.top+chartH}`;
-  const last     = prices[prices.length - 1];
-  const first    = prices[0];
-  const isUp     = last >= first;
-  const mainClr  = isUp ? 'var(--buy)' : 'var(--sell)';
-  const yTicks   = 5;
+  const rawMin = Math.min(...lows);
+  const rawMax = Math.max(...highs);
+  const padRng = (rawMax - rawMin) * 0.12 || rawMax * 0.004 || 1;
+  const minP   = rawMin - padRng;
+  const maxP   = rawMax + padRng;
+  const rng    = maxP - minP || 1;
+  const maxVol = Math.max(...vols, 1);
+
+  const n = items.length;
+  const slotW = chartW / Math.max(n, 1);
+  const px = i => n === 1 ? PAD.left + chartW / 2 : PAD.left + (i + 0.5) * slotW;
+  const py = p => PAD.top + chartH - ((p - minP) / rng) * chartH;
+
+  // SMA-7 overlay
+  const smaPts = closes.map((_, i) => {
+    const win = closes.slice(Math.max(0, i - 6), i + 1);
+    const avg = win.reduce((a, b) => a + b, 0) / win.length;
+    return `${px(i)},${py(avg)}`;
+  }).join(' ');
+
+  const last = closes[closes.length - 1];
+  const first = mode === "candle" ? candles[0].open : closes[0];
+  const isUp = last >= first;
+  const mainClr = isUp ? 'var(--buy)' : 'var(--sell)';
+  const yTicks = 5;
+
+  const activeIdx = hoverIdx !== null && hoverIdx < n ? hoverIdx : n - 1;
+  const activeItem = items[activeIdx];
+  const activePrice = mode === "candle" ? activeItem.close : activeItem.price;
+
+  const onMouseMove = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = e.clientX - rect.left - PAD.left;
+    const idx = Math.max(0, Math.min(n - 1, Math.floor(mx / slotW)));
+    setHoverIdx(idx);
+  };
 
   return (
-    <div ref={wrapRef} style={{width:'100%', height:'100%'}}>
-      <svg width={w} height={h} style={{overflow:'visible'}}>
+    <div ref={wrapRef} style={{width:'100%', height:'100%', position:'relative', userSelect:'none'}}>
+      {/* Top-left OHLCV HUD + Mode Switch */}
+      <div style={{
+        position:'absolute', top:4, left:10, right:72, zIndex:3,
+        display:'flex', alignItems:'center', justifyContent:'space-between', pointerEvents:'none'
+      }}>
+        <div style={{display:'flex', alignItems:'center', gap:10, fontSize:10, color:'var(--text2)', background:'rgba(6,9,15,0.75)', padding:'2px 6px', borderRadius:3}}>
+          {mode === "candle" ? (
+            <>
+              <span>O <b style={{color:'var(--text)'}}>{fmt(activeItem.open,2)}</b></span>
+              <span>H <b style={{color:'var(--buy)'}}>{fmt(activeItem.high,2)}</b></span>
+              <span>L <b style={{color:'var(--sell)'}}>{fmt(activeItem.low,2)}</b></span>
+              <span>C <b style={{color:activeItem.close>=activeItem.open?'var(--buy)':'var(--sell)'}}>{fmt(activeItem.close,2)}</b></span>
+              <span>VOL <b style={{color:'var(--accent)'}}>{activeItem.vol}</b></span>
+            </>
+          ) : (
+            <>
+              <span>PRICE <b style={{color:mainClr}}>{fmt(activePrice,2)}</b></span>
+              <span>VOL <b style={{color:'var(--accent)'}}>{activeItem.qty || 1}</b></span>
+            </>
+          )}
+          <span style={{color:'#f59e0b'}}>SMA7</span>
+        </div>
+
+        <div style={{display:'flex', gap:3, pointerEvents:'auto'}}>
+          {[["candle","CANDLE"],["line","LINE"]].map(([k, lbl]) => (
+            <button key={k} onClick={() => setMode(k)} style={{
+              padding:'2px 7px', fontSize:9, fontWeight:700, borderRadius:3, cursor:'pointer',
+              background: mode===k ? 'var(--accent)' : 'var(--bg3)',
+              color: mode===k ? '#06090f' : 'var(--text2)',
+              border: `1px solid ${mode===k ? 'var(--accent)' : 'var(--border)'}`
+            }}>{lbl}</button>
+          ))}
+        </div>
+      </div>
+
+      <svg width={w} height={h} style={{overflow:'visible', cursor:'crosshair'}}
+           onMouseMove={onMouseMove} onMouseLeave={() => setHoverIdx(null)}>
         <defs>
           <linearGradient id="areaG" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%"   stopColor={isUp?'#00e676':'#ff4d6d'} stopOpacity="0.22"/>
             <stop offset="100%" stopColor={isUp?'#00e676':'#ff4d6d'} stopOpacity="0.01"/>
           </linearGradient>
-          <linearGradient id="lineG" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%"  stopColor={isUp?'#00e676':'#ff4d6d'} stopOpacity="0.4"/>
-            <stop offset="100%" stopColor={isUp?'#00e676':'#ff4d6d'} stopOpacity="1"/>
-          </linearGradient>
-          <filter id="glow">
-            <feGaussianBlur stdDeviation="3" result="blur"/>
-            <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
-          </filter>
         </defs>
 
-        {/* Y-axis grid */}
+        {/* Horizontal + Vertical Grid */}
         {Array.from({length:yTicks}, (_, i) => minP + rng * i / (yTicks-1)).map((v, i) => (
           <g key={i}>
             <line x1={PAD.left} y1={py(v)} x2={PAD.left+chartW} y2={py(v)}
-              stroke="#142030" strokeWidth="1" strokeDasharray="3,8"/>
-            <text x={PAD.left+chartW+6} y={py(v)+4}
-              fill="#3a5570" fontSize="10" fontFamily="'JetBrains Mono',monospace">{fmt(v,0)}</text>
+              stroke="#142030" strokeWidth="1" strokeDasharray="3,6"/>
+            <text x={PAD.left+chartW+6} y={py(v)+3.5}
+              fill="#4b6988" fontSize="10" fontFamily="'JetBrains Mono',monospace">{fmt(v,2)}</text>
           </g>
         ))}
 
-        {/* Area + Line */}
-        <polygon points={areaPts} fill="url(#areaG)"/>
-        <polyline points={linePts} fill="none" stroke="url(#lineG)" strokeWidth="2.2"/>
+        {/* Volume separator */}
+        <line x1={PAD.left} y1={PAD.top+chartH+4} x2={PAD.left+chartW} y2={PAD.top+chartH+4}
+          stroke="#132235" strokeWidth="1"/>
 
-        {/* Current price guideline */}
+        {/* Real Volume Bars */}
+        {items.map((d, i) => {
+          const v = mode === "candle" ? d.vol : (+d.qty || 1);
+          const bh = Math.max(2, (v / maxVol) * VOL_H);
+          const bw = Math.max(2, Math.min(14, slotW * 0.65));
+          const vy = PAD.top + chartH + 6 + VOL_H - bh;
+          const up = mode === "candle" ? d.close >= d.open : (i === 0 || d.price >= items[i-1].price);
+          return (
+            <rect key={i} x={px(i)-bw/2} y={vy} width={bw} height={bh} rx="1"
+              fill={up ? '#00e676' : '#ff4d6d'} opacity={hoverIdx === i ? "0.75" : "0.35"}/>
+          );
+        })}
+
+        {/* Candles OR Line */}
+        {mode === "candle" ? (
+          candles.map((c, i) => {
+            const up = c.close >= c.open;
+            const col = up ? '#00e676' : '#ff4d6d';
+            const x = px(i);
+            const bw = Math.max(3, Math.min(14, slotW * 0.64));
+            const topY = py(Math.max(c.open, c.close));
+            const botY = py(Math.min(c.open, c.close));
+            const bodyH = Math.max(2, botY - topY);
+            return (
+              <g key={i}>
+                <line x1={x} y1={py(c.high)} x2={x} y2={py(c.low)} stroke={col} strokeWidth="1.4"/>
+                <rect x={x - bw/2} y={topY} width={bw} height={bodyH} fill={col} rx="1"
+                  opacity={hoverIdx === i ? 1 : 0.9}/>
+              </g>
+            );
+          })
+        ) : (
+          <>
+            <polygon
+              points={`${px(0)},${PAD.top+chartH} ${lineData.map((d,i)=>`${px(i)},${py(d.price)}`).join(' ')} ${px(n-1)},${PAD.top+chartH}`}
+              fill="url(#areaG)"/>
+            <polyline
+              points={lineData.map((d,i)=>`${px(i)},${py(d.price)}`).join(' ')}
+              fill="none" stroke={mainClr} strokeWidth="2"/>
+          </>
+        )}
+
+        {/* SMA-7 Moving Average */}
+        {n >= 3 && (
+          <polyline points={smaPts} fill="none" stroke="#f59e0b" strokeWidth="1.3" strokeOpacity="0.85" strokeDasharray="3,2"/>
+        )}
+
+        {/* Live last price dashed line + badge */}
         <line x1={PAD.left} y1={py(last)} x2={PAD.left+chartW} y2={py(last)}
-          stroke={mainClr} strokeWidth="1" strokeDasharray="4,5" strokeOpacity="0.5"/>
-
-        {/* Last price dot */}
-        <circle cx={px(data.length-1)} cy={py(last)} r="5"
-          fill={mainClr} stroke="var(--bg)" strokeWidth="2.5" filter="url(#glow)"/>
-
-        {/* Price badge */}
-        <rect x={PAD.left+chartW+2} y={py(last)-11} width={58} height={20}
+          stroke={mainClr} strokeWidth="1" strokeDasharray="4,4" strokeOpacity="0.65"/>
+        <rect x={PAD.left+chartW+2} y={py(last)-10} width={64} height={19}
           fill={isUp?'#00a843':'#b51b3c'} rx="3"/>
-        <text x={PAD.left+chartW+31} y={py(last)+4}
+        <text x={PAD.left+chartW+34} y={py(last)+3}
           fill="#fff" fontSize="10" fontFamily="'JetBrains Mono',monospace"
           textAnchor="middle" fontWeight="700">{fmt(last,2)}</text>
 
-        {/* Volume bars */}
-        {data.map((d, i) => {
-          if (!i) return null;
-          const chg = Math.abs(d.price - data[i-1].price);
-          const ratio = Math.min(chg / (rng * 0.08 + 0.0001), 1);
-          const bh = Math.max(2, ratio * VOL_H);
-          const bw = Math.max(1.5, chartW / data.length - 0.8);
-          const vy = PAD.top + chartH + 4 + VOL_H - bh;
-          return (
-            <rect key={i} x={px(i)-bw/2} y={vy} width={bw} height={bh}
-              fill={d.price >= data[i-1].price ? '#00e676' : '#ff4d6d'} opacity="0.38"/>
-          );
-        })}
+        {/* Interactive Crosshair */}
+        {hoverIdx !== null && hoverIdx < n && (
+          <g pointerEvents="none">
+            <line x1={px(hoverIdx)} y1={PAD.top} x2={px(hoverIdx)} y2={PAD.top+chartH+VOL_H+6}
+              stroke="#7a99b8" strokeWidth="1" strokeDasharray="3,3" strokeOpacity="0.6"/>
+            <line x1={PAD.left} y1={py(activePrice)} x2={PAD.left+chartW} y2={py(activePrice)}
+              stroke="#7a99b8" strokeWidth="1" strokeDasharray="3,3" strokeOpacity="0.6"/>
+            <rect x={PAD.left+chartW+2} y={py(activePrice)-10} width={64} height={19}
+              fill="#243d5c" rx="3"/>
+            <text x={PAD.left+chartW+34} y={py(activePrice)+3}
+              fill="#fff" fontSize="10" fontFamily="'JetBrains Mono',monospace"
+              textAnchor="middle" fontWeight="600">{fmt(activePrice,2)}</text>
+          </g>
+        )}
 
         {/* X-axis time labels */}
-        {[0, Math.floor(data.length*0.25), Math.floor(data.length*0.5), Math.floor(data.length*0.75), data.length-1].map(i => {
-          const d = data[i]; if (!d?.ts) return null;
-          return (
-            <text key={i} x={px(i)} y={h-2} fill="#3a5570" fontSize="9"
-              fontFamily="'JetBrains Mono',monospace" textAnchor="middle">
-              {new Date(d.ts).toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
-            </text>
-          );
-        })}
+        {[0, Math.floor(n*0.25), Math.floor(n*0.5), Math.floor(n*0.75), n-1]
+          .filter((v, idx, arr) => v >= 0 && v < n && arr.indexOf(v) === idx)
+          .map(i => {
+            const d = items[i]; if (!d?.ts) return null;
+            return (
+              <text key={i} x={px(i)} y={h-4} fill="#4b6988" fontSize="9"
+                fontFamily="'JetBrains Mono',monospace" textAnchor="middle">
+                {new Date(d.ts).toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+              </text>
+            );
+          })}
       </svg>
     </div>
   );
@@ -884,7 +1005,7 @@ function MainTerminal({ token, username, onLogout }) {
           if (msg.type === "TRADE") {
             if (msg.product_id === selPid) {
               setHistory(h => {
-                const next = [...h, { price:msg.price, ts:msg.timestamp }];
+                const next = [...h, { price:msg.price, qty:msg.quantity, ts:msg.timestamp }];
                 return next.slice(-200);
               });
               setNotif(msg);
