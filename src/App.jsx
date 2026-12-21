@@ -1,16 +1,16 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
-const isLocal = window.location.hostname === "localhost";
+const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
 
 // Tumhara live backend URL
-const API = isLocal 
-  ? "http://localhost:8000" 
-  : "https://quant-backend-935k.onrender.com";
+const API = import.meta.env.VITE_API_URL || (isLocal
+  ? "http://localhost:8000"
+  : "https://quant-backend-935k.onrender.com");
 
 // WebSocket – live ke liye wss://
-const WS  = isLocal 
-  ? "ws://localhost:8000/ws" 
-  : "wss://quant-backend-935k.onrender.com/ws";
+const WS = import.meta.env.VITE_WS_URL || (isLocal
+  ? "ws://localhost:8000/ws"
+  : "wss://quant-backend-935k.onrender.com/ws");
 
 // ── GLOBAL STYLES ─────────────────────────────────────────────────────────────
 const GlobalStyle = () => (
