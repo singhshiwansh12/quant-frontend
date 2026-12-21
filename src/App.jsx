@@ -986,24 +986,9 @@ function PortfolioPanel({ portfolio }) {
 }
 
 // ── TRADE HISTORY ─────────────────────────────────────────────────────────────
-function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
-  const [trades, setTrades] = useState([]);
-  const [flash, setFlash]   = useState(null);
+function TradeHistoryPanel({ product, token, isAdmin, trades, onRefresh, onCleared, onLogout }) {
   const [clearing, setClearing] = useState(false);
   const [resetting, setResetting] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!product) return;
-    const r = await fetch(`${API}/trade-history/${product.pid}`, {
-      headers:{'Authorization':`Bearer ${token}`}
-    });
-    if (r.status === 401) { onLogout?.(); return; }
-    if (r.ok) {
-      const data = await r.json();
-      setTrades(data);
-      if (data.length > 0) setFlash(data[0].id);
-    }
-  }, [product, token, onLogout]);
 
   const clearTrades = async () => {
     if (!product || clearing || resetting) return;
@@ -1015,7 +1000,6 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
       });
       if (r.status === 401) { onLogout?.(); return; }
       if (r.ok) {
-        await load();
         if (onCleared) onCleared();
       }
     } finally {
@@ -1033,7 +1017,6 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
       });
       if (r.status === 401) { onLogout?.(); return; }
       if (r.ok) {
-        await load();
         if (onCleared) onCleared();
       }
     } finally {
@@ -1041,22 +1024,7 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
     }
   };
 
-  useEffect(() => {
-    if (!product) return;
-    let active = true;
-    fetch(`${API}/trade-history/${product.pid}`, {
-      headers:{'Authorization':`Bearer ${token}`}
-    })
-      .then(r => (r.ok ? r.json() : null))
-      .then(data => {
-        if (active && Array.isArray(data)) {
-          setTrades(data);
-          if (data.length > 0) setFlash(data[0].id);
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [product, token]);
+  const latestId = trades.length > 0 ? trades[0].id : null;
 
   return (
     <div style={{height:'100%', overflowY:'auto'}}>
@@ -1074,12 +1042,14 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
             borderRadius:3, color:'var(--sell)', fontSize:9, fontWeight:700, cursor:clearing?'wait':'pointer',
             fontFamily:'var(--ui)', letterSpacing:0.5
           }}>{clearing ? 'CLEARING...' : 'CLEAR'}</button>
-          <button onClick={resetAll} disabled={resetting || clearing} style={{
-            padding:'3px 7px', background:'rgba(255,214,0,0.12)', border:'1px solid rgba(255,214,0,0.4)',
-            borderRadius:3, color:'var(--gold)', fontSize:9, fontWeight:700, cursor:resetting?'wait':'pointer',
-            fontFamily:'var(--ui)', letterSpacing:0.5
-          }}>{resetting ? 'RESETTING...' : 'RESET ALL'}</button>
-          <button onClick={load} style={{
+          {isAdmin && (
+            <button onClick={resetAll} disabled={resetting || clearing} style={{
+              padding:'3px 7px', background:'rgba(255,214,0,0.12)', border:'1px solid rgba(255,214,0,0.4)',
+              borderRadius:3, color:'var(--gold)', fontSize:9, fontWeight:700, cursor:resetting?'wait':'pointer',
+              fontFamily:'var(--ui)', letterSpacing:0.5
+            }}>{resetting ? 'RESETTING...' : 'RESET ALL'}</button>
+          )}
+          <button onClick={onRefresh} style={{
             padding:'3px 8px', background:'var(--bg4)', border:'1px solid var(--border)',
             borderRadius:3, color:'var(--text3)', fontSize:9, cursor:'pointer', fontFamily:'var(--ui)'
           }}>↻</button>
@@ -1088,13 +1058,17 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
       <div style={{display:'grid', gridTemplateColumns:'1.2fr 1fr 0.6fr 0.9fr 0.9fr', padding:'5px 12px', fontSize:9, color:'var(--text3)', letterSpacing:1.5, fontFamily:'var(--ui)', fontWeight:700, borderBottom:'1px solid var(--border)'}}>
         {['TIME','PRICE','QTY','BUYER','SELLER'].map(h => <span key={h}>{h}</span>)}
       </div>
-      {trades.slice(0,60).map((t, i) => (
+      {trades.length === 0 ? (
+        <div style={{color:'var(--text3)', fontSize:11, textAlign:'center', padding:'28px 0', fontFamily:'var(--ui)'}}>
+          No trades yet
+        </div>
+      ) : trades.slice(0,60).map((t, i) => (
         <div key={t.id} style={{
           display:'grid', gridTemplateColumns:'1.2fr 1fr 0.6fr 0.9fr 0.9fr',
           padding:'5px 12px', fontSize:11,
           borderBottom:'1px solid rgba(26,45,70,0.4)',
           background: i % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.012)',
-          animation: t.id === flash && i === 0 ? 'flashUp 0.8s ease' : 'none'
+          animation: t.id === latestId && i === 0 ? 'flashUp 0.8s ease' : 'none'
         }}>
           <span style={{color:'var(--text3)', fontFamily:'var(--ui)', fontSize:9}}>
             {t.timestamp ? new Date(t.timestamp).toLocaleTimeString() : '--'}
@@ -1130,14 +1104,18 @@ function MainTerminal({ token, username, onLogout }) {
   const [products,  setProducts]  = useState([]);
   const [selPid,    setSelPid]    = useState(null);
   const [history,   setHistory]   = useState([]);
+  const [liveTrades, setLiveTrades] = useState([]);
   const [book,      setBook]      = useState({bids:[],asks:[]});
   const [portfolio, setPortfolio] = useState(null);
   const [rightTab,  setRightTab]  = useState("trade");
   const [wsStatus,  setWsStatus]  = useState("connecting");
   const [notification, setNotif]  = useState(null);
+  const [resetTick, setResetTick] = useState(0);
+  const [resettingAll, setResettingAll] = useState(false);
   const wsRef = useRef(null);
   const lastBookFetchRef = useRef(0);
 
+  const isAdmin    = portfolio?.role === "admin" || username === "admin";
   const activePid  = selPid ?? products[0]?.pid ?? null;
   const selProduct = products.find(p => p.pid === activePid);
   const lastPrice  = history.length > 0 ? history[history.length-1].price : selProduct?.last_price;
@@ -1155,6 +1133,16 @@ function MainTerminal({ token, username, onLogout }) {
     if (!activePid) return;
     fetch(`${API}/price-history/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(Array.isArray(d)) setHistory(d); }).catch(()=>{});
   }, [activePid]);
+  const loadLiveTrades = useCallback(() => {
+    if (!activePid) return;
+    fetch(`${API}/trade-history/${activePid}`, {headers:{ 'Authorization': `Bearer ${token}` }})
+      .then(r => {
+        if (r.status === 401) { onLogout(); return null; }
+        return r.ok ? r.json() : null;
+      })
+      .then(d => { if (Array.isArray(d)) setLiveTrades(d); })
+      .catch(() => {});
+  }, [activePid, token, onLogout]);
   const loadPortfolio = useCallback(() =>
     fetch(`${API}/portfolio`, {headers:{ 'Authorization': `Bearer ${token}` }}).then(r => {
       if (r.status === 401) { onLogout(); return null; }
@@ -1162,8 +1150,29 @@ function MainTerminal({ token, username, onLogout }) {
     }).then(d => { if (d) setPortfolio(d); }).catch(()=>{}), [token, onLogout]);
 
   const refreshAll = useCallback(() => {
-    loadProducts(); loadBook(); loadHistory(); loadPortfolio();
-  }, [loadProducts, loadBook, loadHistory, loadPortfolio]);
+    loadProducts(); loadBook(); loadHistory(); loadLiveTrades(); loadPortfolio();
+  }, [loadProducts, loadBook, loadHistory, loadLiveTrades, loadPortfolio]);
+
+  const handleAdminReset = useCallback(async () => {
+    if (!isAdmin || resettingAll) return;
+    setResettingAll(true);
+    try {
+      const r = await fetch(`${API}/reset-all`, {
+        method: "POST",
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (r.status === 401) { onLogout(); return; }
+      if (r.ok) {
+        setHistory([]);
+        setLiveTrades([]);
+        setBook({ bids: [], asks: [] });
+        setResetTick(t => t + 1);
+        refreshAll();
+      }
+    } finally {
+      setResettingAll(false);
+    }
+  }, [isAdmin, resettingAll, token, onLogout, refreshAll]);
 
   useEffect(() => {
     let active = true;
@@ -1180,8 +1189,12 @@ function MainTerminal({ token, username, onLogout }) {
     let active = true;
     fetch(`${API}/order-book/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(active && d) setBook(d); }).catch(()=>{});
     fetch(`${API}/price-history/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(active && Array.isArray(d)) setHistory(d); }).catch(()=>{});
+    fetch(`${API}/trade-history/${activePid}`, {headers:{ 'Authorization': `Bearer ${token}` }})
+      .then(r=>r.ok?r.json():null)
+      .then(d=>{ if(active && Array.isArray(d)) setLiveTrades(d); })
+      .catch(()=>{});
     return () => { active = false; };
-  }, [activePid]);
+  }, [activePid, token]);
 
   // WebSocket connection
   useEffect(() => {
@@ -1205,6 +1218,14 @@ function MainTerminal({ token, username, onLogout }) {
                 const next = [...h, { price:msg.price, qty:msg.quantity, ts:msg.timestamp }];
                 return next.slice(-200);
               });
+              setLiveTrades(prev => [{
+                id: `${msg.timestamp}-${Math.random()}`,
+                price: msg.price,
+                quantity: msg.quantity,
+                buyer: msg.buyer,
+                seller: msg.seller,
+                timestamp: msg.timestamp
+              }, ...prev].slice(0, 100));
               setNotif(msg);
               setTimeout(() => setNotif(null), 3000);
             }
@@ -1214,15 +1235,20 @@ function MainTerminal({ token, username, onLogout }) {
           }
           if (msg.type === "UPDATE_BOOK" || msg.type === "BOT_ORDER") loadBook();
           if (msg.type === "TRADES_CLEARED") {
-            if (!msg.product_id || msg.product_id === activePid) setHistory([]);
-            loadProducts(); loadPortfolio(); loadBook();
+            if (!msg.product_id || msg.product_id === activePid) {
+              setHistory([]);
+              setLiveTrades([]);
+            }
+            setBook({ bids: [], asks: [] });
+            setResetTick(t => t + 1);
+            loadProducts(); loadPortfolio(); loadBook(); loadLiveTrades();
           }
         } catch { /* ignore malformed ws frame */ }
       };
     };
     connect();
     return () => { alive = false; wsRef.current?.close(); };
-  }, [activePid, username, loadBook, loadPortfolio, loadProducts]);
+  }, [activePid, username, loadBook, loadLiveTrades, loadPortfolio, loadProducts]);
 
   return (
     <div style={{width:'100vw', height:'100vh', display:'flex', flexDirection:'column', overflow:'hidden', background:'var(--bg)'}}>
@@ -1272,6 +1298,15 @@ function MainTerminal({ token, username, onLogout }) {
 
         <div style={{width:1, height:22, background:'var(--border)', flexShrink:0}}/>
         <div style={{display:'flex', alignItems:'center', gap:10, flexShrink:0}}>
+          {isAdmin && (
+            <button onClick={handleAdminReset} disabled={resettingAll} style={{
+              padding:'5px 10px', background:'rgba(255,214,0,0.12)', border:'1px solid rgba(255,214,0,0.45)',
+              borderRadius:4, color:'var(--gold)', fontSize:10, cursor:resettingAll?'wait':'pointer',
+              fontFamily:'var(--ui)', fontWeight:800, letterSpacing:1, transition:'all 0.2s'
+            }}>
+              {resettingAll ? 'RESETTING...' : '⚡ ADMIN RESET'}
+            </button>
+          )}
           <div style={{textAlign:'right'}}>
             <div style={{fontSize:12, fontFamily:'var(--ui)', fontWeight:700, color:'var(--text)'}}>{username}</div>
             <div style={{fontSize:10, color:'var(--text3)'}}>₹{portfolio ? fmt(portfolio.wallet) : '--'}</div>
@@ -1383,9 +1418,9 @@ function MainTerminal({ token, username, onLogout }) {
           </div>
           <div style={{flex:1, overflow:'hidden'}}>
             {rightTab === 'trade'     && <TradePanel product={selProduct} token={token} lastPrice={lastPrice} onDone={refreshAll} onLogout={onLogout}/>}
-            {rightTab === 'orders'    && <MyOrdersPanel token={token} onRefresh={refreshAll} onLogout={onLogout}/>}
+            {rightTab === 'orders'    && <MyOrdersPanel key={`orders-${resetTick}`} token={token} onRefresh={refreshAll} onLogout={onLogout}/>}
             {rightTab === 'portfolio' && <PortfolioPanel portfolio={portfolio}/>}
-            {rightTab === 'history'   && <TradeHistoryPanel product={selProduct} token={token} onCleared={refreshAll} onLogout={onLogout}/>}
+            {rightTab === 'history'   && <TradeHistoryPanel key={`history-${activePid}-${resetTick}`} product={selProduct} token={token} isAdmin={isAdmin} trades={liveTrades} onRefresh={loadLiveTrades} onCleared={refreshAll} onLogout={onLogout}/>}
           </div>
         </div>
       </div>
