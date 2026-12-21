@@ -990,6 +990,7 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
   const [trades, setTrades] = useState([]);
   const [flash, setFlash]   = useState(null);
   const [clearing, setClearing] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const load = useCallback(async () => {
     if (!product) return;
@@ -1005,7 +1006,7 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
   }, [product, token, onLogout]);
 
   const clearTrades = async () => {
-    if (!product || clearing) return;
+    if (!product || clearing || resetting) return;
     setClearing(true);
     try {
       const r = await fetch(`${API}/trades?pid=${product.pid}`, {
@@ -1019,6 +1020,24 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
       }
     } finally {
       setClearing(false);
+    }
+  };
+
+  const resetAll = async () => {
+    if (resetting || clearing) return;
+    setResetting(true);
+    try {
+      const r = await fetch(`${API}/reset-all`, {
+        method: "POST",
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (r.status === 401) { onLogout?.(); return; }
+      if (r.ok) {
+        await load();
+        if (onCleared) onCleared();
+      }
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -1050,11 +1069,16 @@ function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
           TRADE HISTORY — {product?.name || '--'}
         </span>
         <div style={{display:'flex', gap:5}}>
-          <button onClick={clearTrades} disabled={clearing} style={{
-            padding:'3px 8px', background:'rgba(255,77,109,0.12)', border:'1px solid rgba(255,77,109,0.4)',
+          <button onClick={clearTrades} disabled={clearing || resetting} style={{
+            padding:'3px 7px', background:'rgba(255,77,109,0.12)', border:'1px solid rgba(255,77,109,0.4)',
             borderRadius:3, color:'var(--sell)', fontSize:9, fontWeight:700, cursor:clearing?'wait':'pointer',
             fontFamily:'var(--ui)', letterSpacing:0.5
-          }}>{clearing ? 'DELETING...' : 'CLEAR DB'}</button>
+          }}>{clearing ? 'CLEARING...' : 'CLEAR'}</button>
+          <button onClick={resetAll} disabled={resetting || clearing} style={{
+            padding:'3px 7px', background:'rgba(255,214,0,0.12)', border:'1px solid rgba(255,214,0,0.4)',
+            borderRadius:3, color:'var(--gold)', fontSize:9, fontWeight:700, cursor:resetting?'wait':'pointer',
+            fontFamily:'var(--ui)', letterSpacing:0.5
+          }}>{resetting ? 'RESETTING...' : 'RESET ALL'}</button>
           <button onClick={load} style={{
             padding:'3px 8px', background:'var(--bg4)', border:'1px solid var(--border)',
             borderRadius:3, color:'var(--text3)', fontSize:9, cursor:'pointer', fontFamily:'var(--ui)'
@@ -1191,7 +1215,7 @@ function MainTerminal({ token, username, onLogout }) {
           if (msg.type === "UPDATE_BOOK" || msg.type === "BOT_ORDER") loadBook();
           if (msg.type === "TRADES_CLEARED") {
             if (!msg.product_id || msg.product_id === activePid) setHistory([]);
-            loadProducts(); loadPortfolio();
+            loadProducts(); loadPortfolio(); loadBook();
           }
         } catch { /* ignore malformed ws frame */ }
       };
