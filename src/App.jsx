@@ -75,15 +75,16 @@ function AuthScreen({ onAuth }) {
           method:"POST", headers:{"Content-Type":"application/json"},
           body: JSON.stringify({ name, password: pass })
         });
-        if (!r.ok) throw new Error((await r.json()).detail);
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || `Server error (${r.status})`);
       }
       const fd = new FormData();
       fd.append("username", name); fd.append("password", pass);
       const r2 = await fetch(`${API}/login`, { method:"POST", body:fd });
-      if (!r2.ok) throw new Error((await r2.json()).detail);
-      const { access_token } = await r2.json();
-      onAuth(access_token, name);
-    } catch(e) { setErr(e.message); }
+      const d2 = await r2.json().catch(() => ({}));
+      if (!r2.ok) throw new Error(d2.detail || `Server error (${r2.status})`);
+      onAuth(d2.access_token, name);
+    } catch(e) { setErr(e.message === "Failed to fetch" ? "Backend starting / unreachable — try again in 15s" : e.message); }
     setBusy(false);
   };
 
@@ -578,8 +579,8 @@ function TradePanel({ product, token, lastPrice, onDone, onLogout }) {
         body: JSON.stringify(body)
       });
       if (r.status === 401) { onLogout?.(); return; }
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.detail || 'Order failed');
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || `Order failed (${r.status})`);
       setMsg({ ok:true, text: `✓ ${d.message}` });
       onDone();
       setTimeout(() => setMsg(null), 4000);
@@ -1111,6 +1112,7 @@ function MainTerminal({ token, username, onLogout }) {
   const [wsStatus,  setWsStatus]  = useState("connecting");
   const [notification, setNotif]  = useState(null);
   const wsRef = useRef(null);
+  const lastBookFetchRef = useRef(0);
 
   const activePid  = selPid ?? products[0]?.pid ?? null;
   const selProduct = products.find(p => p.pid === activePid);
@@ -1120,6 +1122,9 @@ function MainTerminal({ token, username, onLogout }) {
     fetch(`${API}/products`).then(r=>r.ok?r.json():[]).then(d=>{ if(Array.isArray(d)) setProducts(d); }).catch(()=>{}), []);
   const loadBook      = useCallback(() => {
     if (!activePid) return;
+    const now = Date.now();
+    if (now - lastBookFetchRef.current < 450) return;
+    lastBookFetchRef.current = now;
     fetch(`${API}/order-book/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(d) setBook(d); }).catch(()=>{});
   }, [activePid]);
   const loadHistory   = useCallback(() => {
@@ -1168,6 +1173,9 @@ function MainTerminal({ token, username, onLogout }) {
         try {
           const msg = JSON.parse(e.data);
           if (msg.type === "TRADE") {
+            setProducts(prev => prev.map(p =>
+              p.pid === msg.product_id ? { ...p, last_price: msg.price } : p
+            ));
             if (msg.product_id === activePid) {
               setHistory(h => {
                 const next = [...h, { price:msg.price, qty:msg.quantity, ts:msg.timestamp }];
@@ -1176,7 +1184,9 @@ function MainTerminal({ token, username, onLogout }) {
               setNotif(msg);
               setTimeout(() => setNotif(null), 3000);
             }
-            loadProducts(); loadPortfolio();
+            if (msg.buyer === username || msg.seller === username) {
+              loadPortfolio();
+            }
           }
           if (msg.type === "UPDATE_BOOK" || msg.type === "BOT_ORDER") loadBook();
           if (msg.type === "TRADES_CLEARED") {
@@ -1188,7 +1198,7 @@ function MainTerminal({ token, username, onLogout }) {
     };
     connect();
     return () => { alive = false; wsRef.current?.close(); };
-  }, [activePid, loadBook, loadPortfolio, loadProducts]);
+  }, [activePid, username, loadBook, loadPortfolio, loadProducts]);
 
   return (
     <div style={{width:'100vw', height:'100vh', display:'flex', flexDirection:'column', overflow:'hidden', background:'var(--bg)'}}>
