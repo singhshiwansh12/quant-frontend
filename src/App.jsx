@@ -1034,20 +1034,22 @@ function TradeHistoryPanel({ product, token, isAdmin, trades, onRefresh, onClear
         display:'flex', justifyContent:'space-between', alignItems:'center', gap:6
       }}>
         <span style={{fontFamily:'var(--ui)', fontWeight:800, fontSize:10, color:'var(--text3)', letterSpacing:2}}>
-          TRADE HISTORY — {product?.name || '--'}
+          MY TRADE HISTORY — {product?.name || '--'}
         </span>
         <div style={{display:'flex', gap:5}}>
-          <button onClick={clearTrades} disabled={clearing || resetting} style={{
-            padding:'3px 7px', background:'rgba(255,77,109,0.12)', border:'1px solid rgba(255,77,109,0.4)',
-            borderRadius:3, color:'var(--sell)', fontSize:9, fontWeight:700, cursor:clearing?'wait':'pointer',
-            fontFamily:'var(--ui)', letterSpacing:0.5
-          }}>{clearing ? 'CLEARING...' : 'CLEAR'}</button>
           {isAdmin && (
-            <button onClick={resetAll} disabled={resetting || clearing} style={{
-              padding:'3px 7px', background:'rgba(255,214,0,0.12)', border:'1px solid rgba(255,214,0,0.4)',
-              borderRadius:3, color:'var(--gold)', fontSize:9, fontWeight:700, cursor:resetting?'wait':'pointer',
-              fontFamily:'var(--ui)', letterSpacing:0.5
-            }}>{resetting ? 'RESETTING...' : 'RESET ALL'}</button>
+            <>
+              <button onClick={clearTrades} disabled={clearing || resetting} style={{
+                padding:'3px 7px', background:'rgba(255,77,109,0.12)', border:'1px solid rgba(255,77,109,0.4)',
+                borderRadius:3, color:'var(--sell)', fontSize:9, fontWeight:700, cursor:clearing?'wait':'pointer',
+                fontFamily:'var(--ui)', letterSpacing:0.5
+              }}>{clearing ? 'CLEARING...' : 'CLEAR'}</button>
+              <button onClick={resetAll} disabled={resetting || clearing} style={{
+                padding:'3px 7px', background:'rgba(255,214,0,0.12)', border:'1px solid rgba(255,214,0,0.4)',
+                borderRadius:3, color:'var(--gold)', fontSize:9, fontWeight:700, cursor:resetting?'wait':'pointer',
+                fontFamily:'var(--ui)', letterSpacing:0.5
+              }}>{resetting ? 'RESETTING...' : 'RESET ALL'}</button>
+            </>
           )}
           <button onClick={onRefresh} style={{
             padding:'3px 8px', background:'var(--bg4)', border:'1px solid var(--border)',
@@ -1115,7 +1117,7 @@ function MainTerminal({ token, username, onLogout }) {
   const wsRef = useRef(null);
   const lastBookFetchRef = useRef(0);
 
-  const isAdmin    = portfolio?.role === "admin" || username === "admin";
+  const isAdmin    = portfolio?.role === "admin";
   const activePid  = selPid ?? products[0]?.pid ?? null;
   const selProduct = products.find(p => p.pid === activePid);
   const lastPrice  = history.length > 0 ? history[history.length-1].price : selProduct?.last_price;
@@ -1218,14 +1220,16 @@ function MainTerminal({ token, username, onLogout }) {
                 const next = [...h, { price:msg.price, qty:msg.quantity, ts:msg.timestamp }];
                 return next.slice(-200);
               });
-              setLiveTrades(prev => [{
-                id: `${msg.timestamp}-${Math.random()}`,
-                price: msg.price,
-                quantity: msg.quantity,
-                buyer: msg.buyer,
-                seller: msg.seller,
-                timestamp: msg.timestamp
-              }, ...prev].slice(0, 100));
+              if (msg.buyer === username || msg.seller === username) {
+                setLiveTrades(prev => [{
+                  id: `${msg.timestamp}-${Math.random()}`,
+                  price: msg.price,
+                  quantity: msg.quantity,
+                  buyer: msg.buyer,
+                  seller: msg.seller,
+                  timestamp: msg.timestamp
+                }, ...prev].slice(0, 100));
+              }
               setNotif(msg);
               setTimeout(() => setNotif(null), 3000);
             }
