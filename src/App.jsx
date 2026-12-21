@@ -973,9 +973,10 @@ function PortfolioPanel({ portfolio }) {
 }
 
 // ── TRADE HISTORY ─────────────────────────────────────────────────────────────
-function TradeHistoryPanel({ product, token }) {
+function TradeHistoryPanel({ product, token, onCleared }) {
   const [trades, setTrades] = useState([]);
   const [flash, setFlash]   = useState(null);
+  const [clearing, setClearing] = useState(false);
 
   const load = useCallback(async () => {
     if (!product) return;
@@ -989,6 +990,23 @@ function TradeHistoryPanel({ product, token }) {
     }
   }, [product, token]);
 
+  const clearTrades = async () => {
+    if (!product || clearing) return;
+    setClearing(true);
+    try {
+      const r = await fetch(`${API}/trades?pid=${product.pid}`, {
+        method: "DELETE",
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (r.ok) {
+        await load();
+        if (onCleared) onCleared();
+      }
+    } finally {
+      setClearing(false);
+    }
+  };
+
   useEffect(() => { load(); }, [load]);
 
   return (
@@ -996,15 +1014,22 @@ function TradeHistoryPanel({ product, token }) {
       <div style={{
         position:'sticky', top:0, padding:'8px 12px',
         background:'var(--bg2)', borderBottom:'1px solid var(--border)', zIndex:1,
-        display:'flex', justifyContent:'space-between', alignItems:'center'
+        display:'flex', justifyContent:'space-between', alignItems:'center', gap:6
       }}>
         <span style={{fontFamily:'var(--ui)', fontWeight:800, fontSize:10, color:'var(--text3)', letterSpacing:2}}>
           TRADE HISTORY — {product?.name || '--'}
         </span>
-        <button onClick={load} style={{
-          padding:'3px 8px', background:'var(--bg4)', border:'1px solid var(--border)',
-          borderRadius:3, color:'var(--text3)', fontSize:9, cursor:'pointer', fontFamily:'var(--ui)'
-        }}>↻</button>
+        <div style={{display:'flex', gap:5}}>
+          <button onClick={clearTrades} disabled={clearing} style={{
+            padding:'3px 8px', background:'rgba(255,77,109,0.12)', border:'1px solid rgba(255,77,109,0.4)',
+            borderRadius:3, color:'var(--sell)', fontSize:9, fontWeight:700, cursor:clearing?'wait':'pointer',
+            fontFamily:'var(--ui)', letterSpacing:0.5
+          }}>{clearing ? 'DELETING...' : 'CLEAR DB'}</button>
+          <button onClick={load} style={{
+            padding:'3px 8px', background:'var(--bg4)', border:'1px solid var(--border)',
+            borderRadius:3, color:'var(--text3)', fontSize:9, cursor:'pointer', fontFamily:'var(--ui)'
+          }}>↻</button>
+        </div>
       </div>
       <div style={{display:'grid', gridTemplateColumns:'1.2fr 1fr 0.6fr 0.9fr 0.9fr', padding:'5px 12px', fontSize:9, color:'var(--text3)', letterSpacing:1.5, fontFamily:'var(--ui)', fontWeight:700, borderBottom:'1px solid var(--border)'}}>
         {['TIME','PRICE','QTY','BUYER','SELLER'].map(h => <span key={h}>{h}</span>)}
@@ -1094,6 +1119,10 @@ function MainTerminal({ token, username, onLogout }) {
             loadProducts(); loadPortfolio();
           }
           if (msg.type === "UPDATE_BOOK" || msg.type === "BOT_ORDER") loadBook();
+          if (msg.type === "TRADES_CLEARED") {
+            if (!msg.product_id || msg.product_id === selPid) setHistory([]);
+            loadProducts(); loadPortfolio();
+          }
         } catch {}
       };
     };
@@ -1276,7 +1305,7 @@ function MainTerminal({ token, username, onLogout }) {
             {rightTab === 'trade'     && <TradePanel product={selProduct} token={token} lastPrice={lastPrice} onDone={refreshAll}/>}
             {rightTab === 'orders'    && <MyOrdersPanel token={token} onRefresh={refreshAll}/>}
             {rightTab === 'portfolio' && <PortfolioPanel portfolio={portfolio}/>}
-            {rightTab === 'history'   && <TradeHistoryPanel product={selProduct} token={token}/>}
+            {rightTab === 'history'   && <TradeHistoryPanel product={selProduct} token={token} onCleared={refreshAll}/>}
           </div>
         </div>
       </div>
