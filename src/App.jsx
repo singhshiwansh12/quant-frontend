@@ -906,7 +906,7 @@ function PortfolioPanel({ portfolio }) {
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:8}}>
           <PortfolioStat label="WALLET CASH" val={wallet}/>
           <PortfolioStat label="HOLDINGS VAL" val={holdings_value} color="var(--accent)"/>
-          <PortfolioStat label="TOTAL P&L" val={total_pnl} color={clr(total_pnl)}/>
+          <PortfolioStat label="TOTAL P&L" val={`${total_pnl>=0?'+':'-'}₹${fmt(Math.abs(total_pnl))}`} color={clr(total_pnl)}/>
         </div>
       </div>
 
@@ -1231,6 +1231,31 @@ function MainTerminal({ token, username, onLogout }) {
             }
             if (msg.buyer === username || msg.seller === username) {
               loadPortfolio();
+            } else {
+              setPortfolio(prev => {
+                if (!prev || !Array.isArray(prev.holdings)) return prev;
+                let changed = false;
+                const nextHoldings = prev.holdings.map(h => {
+                  if (h.product_id !== msg.product_id) return h;
+                  changed = true;
+                  const lp = msg.price;
+                  const val = h.quantity * lp;
+                  const unrealized = val - h.invested;
+                  const pnlPct = h.invested ? (unrealized / h.invested) * 100 : 0;
+                  return { ...h, last_price: lp, value: val, unrealized_pnl: unrealized, pnl_pct: pnlPct };
+                });
+                if (!changed) return prev;
+                const hVal = nextHoldings.reduce((s, h) => s + h.value, 0);
+                const totUnreal = nextHoldings.reduce((s, h) => s + h.unrealized_pnl, 0);
+                return {
+                  ...prev,
+                  holdings: nextHoldings,
+                  holdings_value: hVal,
+                  total_unrealized: totUnreal,
+                  total_pnl: totUnreal + prev.total_realized,
+                  net_worth: prev.wallet + hVal,
+                };
+              });
             }
           }
           if (msg.type === "UPDATE_BOOK" || msg.type === "BOT_ORDER") loadBook();
