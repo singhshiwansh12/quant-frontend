@@ -551,7 +551,7 @@ function OrderBook({ orderBook, lastPrice }) {
 }
 
 // ── TRADE PANEL ───────────────────────────────────────────────────────────────
-function TradePanel({ product, token, lastPrice, onDone }) {
+function TradePanel({ product, token, lastPrice, onDone, onLogout }) {
   const [side, setSide]   = useState("BUY");
   const [mode, setMode]   = useState("market");
   const [price, setPrice] = useState("");
@@ -559,12 +559,8 @@ function TradePanel({ product, token, lastPrice, onDone }) {
   const [msg,   setMsg]   = useState(null);
   const [busy,  setBusy]  = useState(false);
 
-  // Sync market price into price field when in market mode
-  useEffect(() => {
-    if (mode === 'market' && lastPrice) setPrice(lastPrice.toFixed(2));
-  }, [lastPrice, mode]);
-
-  const total = (parseFloat(price)||0) * (parseInt(qty)||0);
+  const effectivePrice = mode === 'market' ? (lastPrice ? lastPrice.toFixed(2) : '') : price;
+  const total = (parseFloat(effectivePrice)||0) * (parseInt(qty)||0);
 
   const placeOrder = async () => {
     if (!product) return;
@@ -572,7 +568,7 @@ function TradePanel({ product, token, lastPrice, onDone }) {
     try {
       const body = {
         product_id: product.pid,
-        price: parseFloat(price) || lastPrice || 0,
+        price: parseFloat(effectivePrice) || lastPrice || 0,
         quantity: Math.max(1, parseInt(qty) || 1),
         type: side,
         market: mode === 'market'
@@ -581,8 +577,9 @@ function TradePanel({ product, token, lastPrice, onDone }) {
         method:'POST', headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${token}` },
         body: JSON.stringify(body)
       });
+      if (r.status === 401) { onLogout?.(); return; }
       const d = await r.json();
-      if (!r.ok) throw new Error(d.detail);
+      if (!r.ok) throw new Error(d.detail || 'Order failed');
       setMsg({ ok:true, text: `✓ ${d.message}` });
       onDone();
       setTimeout(() => setMsg(null), 4000);
@@ -595,6 +592,7 @@ function TradePanel({ product, token, lastPrice, onDone }) {
     const r = await fetch(`${API}/trigger-bots/${product.pid}`, {
       method:'POST', headers:{ 'Authorization':`Bearer ${token}` }
     });
+    if (r.status === 401) { onLogout?.(); return; }
     const d = await r.json();
     setMsg({ ok:true, text:`⚡ ${d.message}` });
     onDone();
@@ -768,18 +766,30 @@ function TradePanel({ product, token, lastPrice, onDone }) {
 }
 
 // ── MY ORDERS ─────────────────────────────────────────────────────────────────
-function MyOrdersPanel({ token, onRefresh }) {
+function MyOrdersPanel({ token, onRefresh, onLogout }) {
   const [orders, setOrders] = useState([]);
 
   const load = useCallback(async () => {
     const r = await fetch(`${API}/my-orders`, { headers:{ 'Authorization':`Bearer ${token}` } });
+    if (r.status === 401) { onLogout?.(); return; }
     if (r.ok) setOrders(await r.json());
-  }, [token]);
+  }, [token, onLogout]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    fetch(`${API}/my-orders`, { headers:{ 'Authorization':`Bearer ${token}` } })
+      .then(async r => {
+        if (r.status === 401) { onLogout?.(); return null; }
+        return r.ok ? r.json() : null;
+      })
+      .then(data => { if (active && data) setOrders(data); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [token, onLogout]);
 
   const cancel = async (oid) => {
-    await fetch(`${API}/orders/${oid}`, { method:'DELETE', headers:{'Authorization':`Bearer ${token}`} });
+    const r = await fetch(`${API}/orders/${oid}`, { method:'DELETE', headers:{'Authorization':`Bearer ${token}`} });
+    if (r.status === 401) { onLogout?.(); return; }
     await load(); onRefresh();
   };
 
@@ -857,6 +867,17 @@ function MyOrdersPanel({ token, onRefresh }) {
 }
 
 // ── PORTFOLIO ─────────────────────────────────────────────────────────────────
+function PortfolioStat({ label, val, color, large }) {
+  return (
+    <div>
+      <div style={{fontSize:9, color:'var(--text3)', letterSpacing:2, fontFamily:'var(--ui)', fontWeight:700, marginBottom:3}}>{label}</div>
+      <div style={{fontSize: large?18:13, fontWeight:700, color: color||'var(--text)', fontFamily:'var(--mono)'}}>
+        {typeof val==='string' ? val : `₹${fmt(Math.abs(val)??0)}`}
+      </div>
+    </div>
+  );
+}
+
 function PortfolioPanel({ portfolio }) {
   if (!portfolio) return (
     <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100%',color:'var(--text3)',fontSize:12}}>
@@ -866,15 +887,6 @@ function PortfolioPanel({ portfolio }) {
 
   const { wallet, holdings=[], holdings_value, total_unrealized, total_realized, total_pnl, net_worth } = portfolio;
   const active = holdings.filter(h => h.quantity > 0 || h.sell_qty > 0);
-
-  const Stat = ({ label, val, color, large }) => (
-    <div>
-      <div style={{fontSize:9, color:'var(--text3)', letterSpacing:2, fontFamily:'var(--ui)', fontWeight:700, marginBottom:3}}>{label}</div>
-      <div style={{fontSize: large?18:13, fontWeight:700, color: color||'var(--text)', fontFamily:'var(--mono)'}}>
-        {typeof val==='string' ? val : `₹${fmt(Math.abs(val)??0)}`}
-      </div>
-    </div>
-  );
 
   return (
     <div style={{padding:'14px 12px', display:'flex', flexDirection:'column', gap:10, overflowY:'auto', height:'100%'}}>
@@ -891,9 +903,9 @@ function PortfolioPanel({ portfolio }) {
         </div>
         <div style={{height:'1px', background:'var(--border)', margin:'12px 0'}}/>
         <div style={{display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:8}}>
-          <Stat label="WALLET CASH" val={wallet}/>
-          <Stat label="HOLDINGS VAL" val={holdings_value} color="var(--accent)"/>
-          <Stat label="TOTAL P&L" val={total_pnl} color={clr(total_pnl)}/>
+          <PortfolioStat label="WALLET CASH" val={wallet}/>
+          <PortfolioStat label="HOLDINGS VAL" val={holdings_value} color="var(--accent)"/>
+          <PortfolioStat label="TOTAL P&L" val={total_pnl} color={clr(total_pnl)}/>
         </div>
       </div>
 
@@ -973,7 +985,7 @@ function PortfolioPanel({ portfolio }) {
 }
 
 // ── TRADE HISTORY ─────────────────────────────────────────────────────────────
-function TradeHistoryPanel({ product, token, onCleared }) {
+function TradeHistoryPanel({ product, token, onCleared, onLogout }) {
   const [trades, setTrades] = useState([]);
   const [flash, setFlash]   = useState(null);
   const [clearing, setClearing] = useState(false);
@@ -983,12 +995,13 @@ function TradeHistoryPanel({ product, token, onCleared }) {
     const r = await fetch(`${API}/trade-history/${product.pid}`, {
       headers:{'Authorization':`Bearer ${token}`}
     });
+    if (r.status === 401) { onLogout?.(); return; }
     if (r.ok) {
       const data = await r.json();
       setTrades(data);
       if (data.length > 0) setFlash(data[0].id);
     }
-  }, [product, token]);
+  }, [product, token, onLogout]);
 
   const clearTrades = async () => {
     if (!product || clearing) return;
@@ -998,6 +1011,7 @@ function TradeHistoryPanel({ product, token, onCleared }) {
         method: "DELETE",
         headers: { 'Authorization': `Bearer ${token}` }
       });
+      if (r.status === 401) { onLogout?.(); return; }
       if (r.ok) {
         await load();
         if (onCleared) onCleared();
@@ -1007,7 +1021,22 @@ function TradeHistoryPanel({ product, token, onCleared }) {
     }
   };
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!product) return;
+    let active = true;
+    fetch(`${API}/trade-history/${product.pid}`, {
+      headers:{'Authorization':`Bearer ${token}`}
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (active && Array.isArray(data)) {
+          setTrades(data);
+          if (data.length > 0) setFlash(data[0].id);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [product, token]);
 
   return (
     <div style={{height:'100%', overflowY:'auto'}}>
@@ -1055,6 +1084,22 @@ function TradeHistoryPanel({ product, token, onCleared }) {
   );
 }
 
+function StatusDot({ wsStatus }) {
+  return (
+    <div style={{display:'flex', alignItems:'center', gap:5}}>
+      <div style={{
+        width:7, height:7, borderRadius:'50%',
+        background: wsStatus==='live'?'var(--buy)':wsStatus==='reconnecting'?'var(--gold)':'#555',
+        animation: wsStatus==='live'?'pulse 2.5s infinite':'none',
+        boxShadow: wsStatus==='live'?'0 0 8px rgba(0,230,118,0.7)':'none'
+      }}/>
+      <span style={{fontSize:9, color:'var(--text3)', fontFamily:'var(--ui)', fontWeight:700, letterSpacing:1.5}}>
+        {wsStatus.toUpperCase()}
+      </span>
+    </div>
+  );
+}
+
 // ── MAIN TERMINAL ─────────────────────────────────────────────────────────────
 function MainTerminal({ token, username, onLogout }) {
   const [products,  setProducts]  = useState([]);
@@ -1066,33 +1111,48 @@ function MainTerminal({ token, username, onLogout }) {
   const [wsStatus,  setWsStatus]  = useState("connecting");
   const [notification, setNotif]  = useState(null);
   const wsRef = useRef(null);
-  const authH = { 'Authorization': `Bearer ${token}` };
 
-  const selProduct = products.find(p => p.pid === selPid);
+  const activePid  = selPid ?? products[0]?.pid ?? null;
+  const selProduct = products.find(p => p.pid === activePid);
   const lastPrice  = history.length > 0 ? history[history.length-1].price : selProduct?.last_price;
 
   const loadProducts  = useCallback(() =>
-    fetch(`${API}/products`).then(r=>r.json()).then(setProducts).catch(()=>{}), []);
+    fetch(`${API}/products`).then(r=>r.ok?r.json():[]).then(d=>{ if(Array.isArray(d)) setProducts(d); }).catch(()=>{}), []);
   const loadBook      = useCallback(() => {
-    if (!selPid) return;
-    fetch(`${API}/order-book/${selPid}`).then(r=>r.json()).then(setBook).catch(()=>{});
-  }, [selPid]);
+    if (!activePid) return;
+    fetch(`${API}/order-book/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(d) setBook(d); }).catch(()=>{});
+  }, [activePid]);
   const loadHistory   = useCallback(() => {
-    if (!selPid) return;
-    fetch(`${API}/price-history/${selPid}`).then(r=>r.json()).then(setHistory).catch(()=>{});
-  }, [selPid]);
+    if (!activePid) return;
+    fetch(`${API}/price-history/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(Array.isArray(d)) setHistory(d); }).catch(()=>{});
+  }, [activePid]);
   const loadPortfolio = useCallback(() =>
-    fetch(`${API}/portfolio`, {headers:authH}).then(r=>r.json()).then(setPortfolio).catch(()=>{}), [token]);
+    fetch(`${API}/portfolio`, {headers:{ 'Authorization': `Bearer ${token}` }}).then(r => {
+      if (r.status === 401) { onLogout(); return null; }
+      return r.ok ? r.json() : null;
+    }).then(d => { if (d) setPortfolio(d); }).catch(()=>{}), [token, onLogout]);
 
   const refreshAll = useCallback(() => {
     loadProducts(); loadBook(); loadHistory(); loadPortfolio();
   }, [loadProducts, loadBook, loadHistory, loadPortfolio]);
 
-  useEffect(() => { loadProducts(); loadPortfolio(); }, []);
-  useEffect(() => { if (selPid) { loadBook(); loadHistory(); } }, [selPid]);
   useEffect(() => {
-    if (products.length > 0 && !selPid) setSelPid(products[0].pid);
-  }, [products]);
+    let active = true;
+    fetch(`${API}/products`).then(r=>r.ok?r.json():null).then(d=>{ if(active && Array.isArray(d)) setProducts(d); }).catch(()=>{});
+    fetch(`${API}/portfolio`, {headers:{ 'Authorization': `Bearer ${token}` }}).then(r => {
+      if (r.status === 401) { onLogout(); return null; }
+      return r.ok ? r.json() : null;
+    }).then(d => { if (active && d) setPortfolio(d); }).catch(()=>{});
+    return () => { active = false; };
+  }, [token, onLogout]);
+
+  useEffect(() => {
+    if (!activePid) return;
+    let active = true;
+    fetch(`${API}/order-book/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(active && d) setBook(d); }).catch(()=>{});
+    fetch(`${API}/price-history/${activePid}`).then(r=>r.ok?r.json():null).then(d=>{ if(active && Array.isArray(d)) setHistory(d); }).catch(()=>{});
+    return () => { active = false; };
+  }, [activePid]);
 
   // WebSocket connection
   useEffect(() => {
@@ -1108,7 +1168,7 @@ function MainTerminal({ token, username, onLogout }) {
         try {
           const msg = JSON.parse(e.data);
           if (msg.type === "TRADE") {
-            if (msg.product_id === selPid) {
+            if (msg.product_id === activePid) {
               setHistory(h => {
                 const next = [...h, { price:msg.price, qty:msg.quantity, ts:msg.timestamp }];
                 return next.slice(-200);
@@ -1120,29 +1180,15 @@ function MainTerminal({ token, username, onLogout }) {
           }
           if (msg.type === "UPDATE_BOOK" || msg.type === "BOT_ORDER") loadBook();
           if (msg.type === "TRADES_CLEARED") {
-            if (!msg.product_id || msg.product_id === selPid) setHistory([]);
+            if (!msg.product_id || msg.product_id === activePid) setHistory([]);
             loadProducts(); loadPortfolio();
           }
-        } catch {}
+        } catch { /* ignore malformed ws frame */ }
       };
     };
     connect();
     return () => { alive = false; wsRef.current?.close(); };
-  }, [selPid]);
-
-  const StatusDot = () => (
-    <div style={{display:'flex', alignItems:'center', gap:5}}>
-      <div style={{
-        width:7, height:7, borderRadius:'50%',
-        background: wsStatus==='live'?'var(--buy)':wsStatus==='reconnecting'?'var(--gold)':'#555',
-        animation: wsStatus==='live'?'pulse 2.5s infinite':'none',
-        boxShadow: wsStatus==='live'?'0 0 8px rgba(0,230,118,0.7)':'none'
-      }}/>
-      <span style={{fontSize:9, color:'var(--text3)', fontFamily:'var(--ui)', fontWeight:700, letterSpacing:1.5}}>
-        {wsStatus.toUpperCase()}
-      </span>
-    </div>
-  );
+  }, [activePid, loadBook, loadPortfolio, loadProducts]);
 
   return (
     <div style={{width:'100vw', height:'100vh', display:'flex', flexDirection:'column', overflow:'hidden', background:'var(--bg)'}}>
@@ -1158,7 +1204,7 @@ function MainTerminal({ token, username, onLogout }) {
           WebkitBackgroundClip:'text', WebkitTextFillColor:'transparent'
         }}>⬡ QUANT v11</div>
         <div style={{width:1, height:22, background:'var(--border)', flexShrink:0}}/>
-        <StatusDot/>
+        <StatusDot wsStatus={wsStatus}/>
         <div style={{width:1, height:22, background:'var(--border)', flexShrink:0}}/>
 
         {/* Market ticker row */}
@@ -1167,8 +1213,8 @@ function MainTerminal({ token, username, onLogout }) {
             <div key={p.pid} onClick={() => setSelPid(p.pid)} style={{
               display:'flex', gap:7, alignItems:'center', cursor:'pointer',
               padding:'4px 10px', borderRadius:4, flexShrink:0, transition:'all 0.2s',
-              background: selPid===p.pid ? 'var(--bg4)' : 'transparent',
-              border: `1px solid ${selPid===p.pid ? 'var(--border2)' : 'transparent'}`
+              background: activePid===p.pid ? 'var(--bg4)' : 'transparent',
+              border: `1px solid ${activePid===p.pid ? 'var(--border2)' : 'transparent'}`
             }}>
               <span style={{fontFamily:'var(--ui)', fontWeight:700, fontSize:11, color: selPid===p.pid?'var(--accent)':'var(--text2)'}}>{p.name}</span>
               <span style={{fontWeight:700, fontSize:12}}>{p.last_price ? `₹${fmt(p.last_price)}` : '--'}</span>
@@ -1221,12 +1267,12 @@ function MainTerminal({ token, username, onLogout }) {
           {products.map(p => (
             <div key={p.pid} onClick={() => setSelPid(p.pid)} style={{
               padding:'10px 12px', cursor:'pointer', transition:'all 0.15s',
-              background: selPid===p.pid ? 'var(--bg4)' : 'transparent',
-              borderLeft:`3px solid ${selPid===p.pid ? 'var(--accent)' : 'transparent'}`,
+              background: activePid===p.pid ? 'var(--bg4)' : 'transparent',
+              borderLeft:`3px solid ${activePid===p.pid ? 'var(--accent)' : 'transparent'}`,
               borderBottom:'1px solid rgba(26,45,70,0.5)'
             }}>
               <div style={{display:'flex', justifyContent:'space-between', alignItems:'baseline'}}>
-                <span style={{fontFamily:'var(--ui)', fontWeight:700, fontSize:12, color: selPid===p.pid?'var(--accent)':'var(--text)'}}>{p.name}</span>
+                <span style={{fontFamily:'var(--ui)', fontWeight:700, fontSize:12, color: activePid===p.pid?'var(--accent)':'var(--text)'}}>{p.name}</span>
                 <span style={{fontSize:10, color:clr(p.change_pct)}}>{fmtPct(p.change_pct)}</span>
               </div>
               <div style={{fontSize:14, fontWeight:700, color:'var(--text)', marginTop:2, fontFamily:'var(--mono)'}}>
@@ -1302,10 +1348,10 @@ function MainTerminal({ token, username, onLogout }) {
             ))}
           </div>
           <div style={{flex:1, overflow:'hidden'}}>
-            {rightTab === 'trade'     && <TradePanel product={selProduct} token={token} lastPrice={lastPrice} onDone={refreshAll}/>}
-            {rightTab === 'orders'    && <MyOrdersPanel token={token} onRefresh={refreshAll}/>}
+            {rightTab === 'trade'     && <TradePanel product={selProduct} token={token} lastPrice={lastPrice} onDone={refreshAll} onLogout={onLogout}/>}
+            {rightTab === 'orders'    && <MyOrdersPanel token={token} onRefresh={refreshAll} onLogout={onLogout}/>}
             {rightTab === 'portfolio' && <PortfolioPanel portfolio={portfolio}/>}
-            {rightTab === 'history'   && <TradeHistoryPanel product={selProduct} token={token} onCleared={refreshAll}/>}
+            {rightTab === 'history'   && <TradeHistoryPanel product={selProduct} token={token} onCleared={refreshAll} onLogout={onLogout}/>}
           </div>
         </div>
       </div>
